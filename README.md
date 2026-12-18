@@ -6,7 +6,7 @@ A real-time operations dashboard for food and grocery deliveries. Admins can cre
 
 - **Live app:** pending deployment
 - **Demo video:** pending recording (add a 3–5 minute walkthrough link here)
-- **Public GitHub repository:** pending publication
+- **Public GitHub repository:** [sandeshkhedekar94-design/Delivery-Management-Console](https://github.com/sandeshkhedekar94-design/Delivery-Management-Console)
 
 ## Demo accounts
 
