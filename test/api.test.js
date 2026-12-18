@@ -18,6 +18,15 @@ let adminToken;
 let riderToken;
 let riderId;
 
+function distanceMeters(lat1, lng1, lat2, lng2) {
+  const radians = (degrees) => (degrees * Math.PI) / 180;
+  const latitudeDelta = radians(lat2 - lat1);
+  const longitudeDelta = radians(lng2 - lng1);
+  const value = Math.min(1, Math.sin(latitudeDelta / 2) ** 2
+    + Math.cos(radians(lat1)) * Math.cos(radians(lat2)) * Math.sin(longitudeDelta / 2) ** 2);
+  return 6_371_000 * 2 * Math.atan2(Math.sqrt(value), Math.sqrt(1 - value));
+}
+
 async function unusedPort() {
   const listener = createServer();
   await new Promise((resolve, reject) => {
@@ -119,6 +128,8 @@ test('requires a token and limits rider data to that rider', async () => {
     },
   });
   assert.equal(forbidden.response.status, 403);
+  const riderFleet = await callApi('/api/riders', { token: riderToken });
+  assert.equal(riderFleet.response.status, 403);
 
   const ownOrders = await callApi('/api/orders', { token: riderToken });
   assert.equal(ownOrders.response.status, 200);
@@ -172,6 +183,36 @@ test('accept assigns an available rider and enforces the active-order limit', as
   assert.equal(forbiddenCancel.response.status, 409);
 });
 
+test('server movement advances riders gradually instead of jumping to destinations', async () => {
+  const [riders, stores] = await Promise.all([
+    callApi('/api/riders'),
+    callApi('/api/stores'),
+  ]);
+  let selectedRider;
+
+  for (const rider of riders.body) {
+    for (const activeOrder of rider.active_orders) {
+      const store = stores.body.find((item) => item.id === activeOrder.store_id);
+      const target = activeOrder.status === 'rider_assigned'
+        ? [store.lat, store.lng]
+        : [activeOrder.customer_lat, activeOrder.customer_lng];
+      if (distanceMeters(rider.lat, rider.lng, target[0], target[1]) > 250) {
+        selectedRider = rider;
+        break;
+      }
+    }
+    if (selectedRider) break;
+  }
+
+  assert.ok(selectedRider, 'Expected a rider to be travelling toward a destination.');
+  const before = [selectedRider.lat, selectedRider.lng];
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  const updatedRiders = await callApi('/api/riders');
+  const updatedRider = updatedRiders.body.find((rider) => rider.id === selectedRider.id);
+  const movedMeters = distanceMeters(before[0], before[1], updatedRider.lat, updatedRider.lng);
+  assert.ok(movedMeters <= 75, `Rider moved ${movedMeters.toFixed(1)}m in approximately one second.`);
+});
+
 test('cancels placed orders that remain unaccepted for two minutes', async () => {
   const created = await callApi('/api/orders', {
     method: 'POST',
@@ -197,4 +238,31 @@ test('cancels placed orders that remain unaccepted for two minutes', async () =>
     currentStatus = orders.body.find((order) => order.id === created.body.id)?.status;
   }
   assert.equal(currentStatus, 'cancelled');
+});
+
+test('reports a clear error when its configured port is already in use', async () => {
+  const listener = createServer();
+  await new Promise((resolve, reject) => {
+    listener.once('error', reject);
+    listener.listen(0, '::', resolve);
+  });
+  const { port } = listener.address();
+  const conflictingServer = spawn(process.execPath, ['server.js'], {
+    cwd: projectDirectory,
+    env: {
+      ...process.env,
+      DB_FILE: path.join(temporaryDirectory, 'port-conflict.db'),
+      JWT_SECRET: 'test-secret-with-enough-length',
+      PORT: String(port),
+    },
+    stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  let stderr = '';
+  conflictingServer.stderr.setEncoding('utf8');
+  conflictingServer.stderr.on('data', (chunk) => { stderr += chunk; });
+  const [exitCode] = await once(conflictingServer, 'exit');
+  await new Promise((resolve) => listener.close(resolve));
+
+  assert.notEqual(exitCode, 0);
+  assert.ok(stderr.includes(`Port ${port} is already in use`), stderr);
 });

@@ -13,8 +13,12 @@ const server = http.createServer(app);
 const io = new Server(server);
 const port = Number(process.env.PORT) || 3000;
 const jwtSecret = process.env.JWT_SECRET || 'local-development-secret-change-before-deploy';
+const riderSpeedMetersPerTick = 15;
 if (process.env.NODE_ENV === 'production' && !process.env.JWT_SECRET) {
   throw new Error('JWT_SECRET must be set in production.');
+}
+if (process.env.NODE_ENV === 'production' && jwtSecret.length < 32) {
+  throw new Error('JWT_SECRET must be at least 32 characters in production.');
 }
 
 const selectUserByEmail = database.prepare('SELECT * FROM users WHERE email = ?');
@@ -42,8 +46,8 @@ function distanceMeters(lat1, lng1, lat2, lng2) {
   const radians = (degrees) => (degrees * Math.PI) / 180;
   const latitudeDelta = radians(lat2 - lat1);
   const longitudeDelta = radians(lng2 - lng1);
-  const value = Math.sin(latitudeDelta / 2) ** 2
-    + Math.cos(radians(lat1)) * Math.cos(radians(lat2)) * Math.sin(longitudeDelta / 2) ** 2;
+  const value = Math.min(1, Math.sin(latitudeDelta / 2) ** 2
+    + Math.cos(radians(lat1)) * Math.cos(radians(lat2)) * Math.sin(longitudeDelta / 2) ** 2);
   return 6_371_000 * 2 * Math.atan2(Math.sqrt(value), Math.sqrt(1 - value));
 }
 
@@ -299,7 +303,7 @@ const advanceSimulation = database.transaction(() => {
       continue;
     }
 
-    const progress = Math.min(1, 180 / remaining);
+    const progress = Math.min(1, riderSpeedMetersPerTick / remaining);
     database.prepare('UPDATE riders SET lat = ?, lng = ? WHERE id = ?').run(
       rider.lat + (destination[0] - rider.lat) * progress,
       rider.lng + (destination[1] - rider.lng) * progress,
@@ -324,6 +328,15 @@ app.get('/health', (req, res) => {
 
 server.listen(port, () => {
   console.log(`Delivery console listening on port ${port}`);
+});
+server.on('error', (error) => {
+  if (error.code === 'EADDRINUSE') {
+    console.error(`Port ${port} is already in use. Set PORT to a different available port.`);
+  } else {
+    console.error('The delivery console could not start:', error);
+  }
+  database.close();
+  process.exitCode = 1;
 });
 
 function shutdown() {

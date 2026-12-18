@@ -29,6 +29,8 @@ npm start
 
 Open [http://localhost:3000](http://localhost:3000). The seed command resets the local database, hashes both demo passwords, and creates 5 stores, 10 riders and 200 orders in varied states.
 
+Run `npm test` to exercise API authorization, order validation, rider capacity, movement pacing, timeout cancellation and startup port-conflict handling.
+
 Copy `.env.example` to `.env` to configure the service:
 
 ```text
@@ -45,8 +47,8 @@ The default SQLite file is `delivery.db` in the project directory. Keep it on pe
 - Orders move through `placed → accepted → rider_assigned → picked_up → delivered`. Cancellation is allowed only from `placed` or `accepted`.
 - Accepting an order chooses the closest active rider to its store who has fewer than two active orders. If all riders are at capacity, the order remains `accepted` and the server retries assignment when capacity becomes available.
 - A `placed` order is automatically cancelled after two minutes without acceptance.
-- A server-side one-second simulation moves each rider toward the store and then the customer. It updates pickup and delivery statuses when the rider arrives; the browser never simulates positions or statuses.
-- Socket.IO sends live updates. Polling every five seconds is also used as a fallback. Rider sockets and APIs receive only that rider’s orders.
+- A server-side one-second simulation moves each rider up to 15 metres toward the store and then the customer. It updates pickup and delivery statuses when the rider arrives; the browser never simulates positions or statuses.
+- Socket.IO sends live updates. Polling every five seconds is also used as a fallback, and the dashboard indicates live, polling, degraded or offline status. Rider sockets and APIs receive only that rider’s orders.
 
 ## Deployment
 

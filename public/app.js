@@ -7,11 +7,21 @@ const state = {
   orders: [],
   riders: [],
   stores: [],
+  dataReady: false,
+  apiAvailable: null,
+  socketConnected: false,
+  serviceError: null,
+  socketError: null,
+  connectionMode: null,
   filter: 'all',
   search: '',
   visibleOrders: 50,
   map: null,
   mapMarkers: null,
+  storeIcon: null,
+  riderIcon: null,
+  storeMarkers: new Map(),
+  riderMarkers: new Map(),
   socket: null,
   polling: null,
   toastTimer: null,
@@ -53,11 +63,18 @@ async function api(url, options = {}) {
   const headers = { ...(options.headers || {}) };
   if (state.token) headers.Authorization = `Bearer ${state.token}`;
   if (options.body) headers['Content-Type'] = 'application/json';
-  const response = await fetch(url, { ...options, headers });
+  let response;
+  try {
+    response = await fetch(url, { ...options, headers });
+  } catch {
+    throw new Error('Unable to reach the delivery service. Check the connection and try again.');
+  }
   const result = await response.json().catch(() => ({}));
   if (!response.ok) {
     if (response.status === 401 && state.user) logout(false);
-    throw new Error(result.error || 'The request could not be completed.');
+    const error = new Error(result.error || 'The request could not be completed.');
+    error.status = response.status;
+    throw error;
   }
   return result;
 }
@@ -143,8 +160,8 @@ function renderWorkspace() {
         </div>
         <div class="sidebar-bottom">
           <div class="online-card">
-            <div class="online-line"><span class="online-pulse"></span> Systems operational</div>
-            <div>Live updates are connected</div>
+            <div class="online-line"><span class="online-pulse" id="system-dot"></span><span id="system-status">Connecting…</span></div>
+            <div id="system-description">Checking service and live updates</div>
           </div>
         </div>
       </aside>
@@ -160,7 +177,7 @@ function renderWorkspace() {
         <section class="page-heading">
           <div><h1>${isAdmin ? 'Good day, operations' : `Hello, ${escapeHtml(state.user.name.split(' ')[0])}`}</h1>
           <p>${isAdmin ? 'Here’s what’s happening across your delivery network.' : 'Your assigned deliveries and their latest status.'}</p></div>
-          <div class="live-tag"><span class="online-pulse"></span> LIVE UPDATES</div>
+          <div class="live-tag" id="live-status"><span class="online-pulse"></span> CONNECTING</div>
         </section>
         ${isAdmin ? adminMarkup() : riderMarkup()}
       </main>
@@ -169,12 +186,6 @@ function renderWorkspace() {
   document.querySelector('#logout').addEventListener('click', () => logout());
   if (isAdmin) {
     document.querySelector('#order-list').addEventListener('click', onOrderAction);
-    document.querySelector('#order-list').addEventListener('click', (event) => {
-      if (event.target.closest('[data-show-more]')) {
-        state.visibleOrders += 50;
-        renderOrders();
-      }
-    });
     document.querySelector('#order-search').addEventListener('input', (event) => {
       state.search = event.target.value.trim().toLowerCase();
       state.visibleOrders = 50;
@@ -193,6 +204,7 @@ function renderWorkspace() {
   } else {
     renderRiderOrders();
   }
+  updateConnectionStatus();
 }
 
 function adminMarkup() {
@@ -274,12 +286,19 @@ function orderMatches(order) {
 function renderOrders() {
   const container = document.querySelector('#order-list');
   if (!container) return;
+  if (!state.dataReady) {
+    container.innerHTML = `<div class="empty">${state.apiAvailable === false
+      ? 'Orders are temporarily unavailable. The console will retry automatically.'
+      : 'Loading orders…'}</div>`;
+    return;
+  }
   const orders = state.orders.filter(orderMatches);
   if (!orders.length) {
     container.innerHTML = '<div class="empty">No orders match this view.</div>';
     return;
   }
 
+  const previousScrollTop = container.scrollTop;
   const visibleOrders = orders.slice(0, state.visibleOrders);
   container.innerHTML = visibleOrders.map((order) => `
     <article class="order-row">
@@ -296,6 +315,7 @@ function renderOrders() {
     + (orders.length > visibleOrders.length
       ? `<button type="button" class="show-more" data-show-more>Show more (${orders.length - visibleOrders.length} remaining)</button>`
       : `<div class="list-count">Showing all ${orders.length} orders</div>`);
+  container.scrollTop = previousScrollTop;
 }
 
 function renderStores() {
@@ -310,6 +330,13 @@ function renderStores() {
 }
 
 function renderStats() {
+  if (!state.dataReady) {
+    ['stat-0', 'stat-1', 'stat-2', 'stat-3'].forEach((id) => {
+      const element = document.getElementById(id);
+      if (element) element.textContent = '—';
+    });
+    return;
+  }
   const counts = {
     open: state.orders.filter((order) => !['delivered', 'cancelled'].includes(order.status)).length,
     placed: state.orders.filter((order) => order.status === 'placed').length,
@@ -323,15 +350,24 @@ function renderStats() {
 }
 
 function renderRiderOrders() {
+  const activeCount = document.querySelector('#rider-active');
+  const deliveredCount = document.querySelector('#rider-delivered');
+  const list = document.querySelector('#rider-order-list');
+  if (!list) return;
+  if (!state.dataReady) {
+    if (activeCount) activeCount.textContent = '—';
+    if (deliveredCount) deliveredCount.textContent = '—';
+    list.innerHTML = `<div class="empty">${state.apiAvailable === false
+      ? 'Your deliveries are temporarily unavailable. The console will retry automatically.'
+      : 'Loading your deliveries…'}</div>`;
+    return;
+  }
   const orders = state.orders;
   const active = orders.filter((order) => ['rider_assigned', 'picked_up'].includes(order.status));
   const delivered = orders.filter((order) => order.status === 'delivered');
-  const activeCount = document.querySelector('#rider-active');
-  const deliveredCount = document.querySelector('#rider-delivered');
   if (activeCount) activeCount.textContent = active.length;
   if (deliveredCount) deliveredCount.textContent = delivered.length;
-  const list = document.querySelector('#rider-order-list');
-  if (!list) return;
+  const previousScrollTop = list.scrollTop;
   const sortedOrders = [...orders].sort((a, b) => {
     const aActive = ['rider_assigned', 'picked_up'].includes(a.status);
     const bActive = ['rider_assigned', 'picked_up'].includes(b.status);
@@ -343,9 +379,15 @@ function renderRiderOrders() {
       <div class="order-customer">${escapeHtml(order.store_name)} → ${escapeHtml(order.customer_address)}</div>
       <div class="order-meta"><span class="store-name">${money.format(order.amount)} · ${formatTime(order.created_at)}</span></div>
     </article>`).join('') : '<div class="empty">No deliveries have been assigned to you yet.</div>';
+  list.scrollTop = previousScrollTop;
 }
 
 async function onOrderAction(event) {
+  if (event.target.closest('[data-show-more]')) {
+    state.visibleOrders += 50;
+    renderOrders();
+    return;
+  }
   const button = event.target.closest('button[data-action]');
   if (!button) return;
   button.disabled = true;
@@ -388,47 +430,62 @@ async function createOrder(event) {
 
 function initializeMap() {
   const element = document.querySelector('#map');
-  if (!element || !window.L || state.map) return;
+  if (!element || state.map) return;
+  if (!window.L) {
+    element.innerHTML = '<div class="map-unavailable">Map library is unavailable. Orders and rider updates will continue to work.</div>';
+    return;
+  }
   state.map = window.L.map(element, { zoomControl: true }).setView([21.1458, 79.0882], 12);
   window.L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
     maxZoom: 19,
     attribution: '&copy; OpenStreetMap contributors',
   }).addTo(state.map);
   state.mapMarkers = window.L.layerGroup().addTo(state.map);
+  state.storeIcon = window.L.divIcon({
+    className: '',
+    html: '<div class="store-map-marker">⌂</div>',
+    iconSize: [25, 25],
+    iconAnchor: [12, 12],
+  });
+  state.riderIcon = window.L.divIcon({
+    className: '',
+    html: '<div class="rider-map-marker"><span>↗</span></div>',
+    iconSize: [28, 28],
+    iconAnchor: [14, 20],
+  });
+  window.requestAnimationFrame(() => state.map.invalidateSize());
+}
+
+function upsertMapMarker(collection, id, position, icon, popup) {
+  let marker = collection.get(id);
+  if (!marker) {
+    marker = window.L.marker(position, { icon }).addTo(state.mapMarkers);
+    marker.bindPopup(popup);
+    collection.set(id, marker);
+    return;
+  }
+  marker.setLatLng(position);
+  marker.setPopupContent(popup);
 }
 
 function updateMap() {
   if (!state.map || !state.mapMarkers) return;
-  state.mapMarkers.clearLayers();
   state.stores.forEach((store) => {
-    const icon = window.L.divIcon({
-      className: '',
-      html: '<div class="store-map-marker">⌂</div>',
-      iconSize: [25, 25],
-      iconAnchor: [12, 12],
-    });
-    window.L.marker([store.lat, store.lng], { icon }).bindPopup(`
+    upsertMapMarker(state.storeMarkers, store.id, [store.lat, store.lng], state.storeIcon, `
       <div class="popup-title">${escapeHtml(store.name)}</div>
-      <div class="popup-line">${escapeHtml(store.address)}</div>`).addTo(state.mapMarkers);
+      <div class="popup-line">${escapeHtml(store.address)}</div>`);
   });
   state.riders.forEach((rider) => {
-    const icon = window.L.divIcon({
-      className: '',
-      html: `<div class="rider-map-marker"><span>↗</span></div>`,
-      iconSize: [28, 28],
-      iconAnchor: [14, 20],
-    });
     const activeOrders = rider.active_orders || [];
     const orderSummary = activeOrders.length
       ? activeOrders.map((order) => `<div class="popup-line">#${order.id} · ${escapeHtml(statusNames[order.status])} · ${escapeHtml(order.customer_name)}</div>`).join('')
       : '<div class="popup-line">No active deliveries</div>';
-    window.L.marker([rider.lat, rider.lng], { icon }).bindPopup(`
+    upsertMapMarker(state.riderMarkers, rider.id, [rider.lat, rider.lng], state.riderIcon, `
       <div class="popup-title">${escapeHtml(rider.name)}</div>
-      <div class="popup-line">${activeOrders.length} of 2 delivery slots in use</div>${orderSummary}`).addTo(state.mapMarkers);
+      <div class="popup-line">${activeOrders.length} of 2 delivery slots in use</div>${orderSummary}`);
   });
   const count = document.querySelector('#fleet-count');
   if (count) count.textContent = `${state.riders.length} riders · ${state.stores.length} stores`;
-  window.requestAnimationFrame(() => state.map.invalidateSize());
 }
 
 async function loadData() {
@@ -443,24 +500,54 @@ async function loadData() {
       state.orders = orders;
       state.riders = riders;
       state.stores = stores;
+      state.dataReady = true;
+      state.apiAvailable = true;
+      state.serviceError = null;
       renderStores();
       renderStats();
       renderOrders();
       updateMap();
     } else {
       state.orders = await api('/api/orders');
+      state.dataReady = true;
+      state.apiAvailable = true;
+      state.serviceError = null;
       renderRiderOrders();
     }
+    updateConnectionStatus();
   } catch (error) {
-    if (state.user) showToast(error.message);
+    if (!state.user) return;
+    state.apiAvailable = Number.isInteger(error.status);
+    state.serviceError = error.status ? error.message : null;
+    updateConnectionStatus();
+    renderStats();
+    renderOrders();
+    renderRiderOrders();
   }
 }
 
 function connectLiveUpdates() {
-  if (!window.io || !state.token) return;
+  if (!window.io || !state.token) {
+    state.socketConnected = false;
+    state.socketError = 'Live updates are unavailable; using polling instead.';
+    updateConnectionStatus();
+    return;
+  }
   state.socket = window.io({ auth: { token: state.token } });
+  state.socket.on('connect', () => {
+    state.socketConnected = true;
+    state.socketError = null;
+    updateConnectionStatus();
+  });
+  state.socket.on('disconnect', () => {
+    state.socketConnected = false;
+    updateConnectionStatus();
+  });
   state.socket.on('snapshot', (snapshot) => {
     state.orders = snapshot.orders || [];
+    state.dataReady = true;
+    state.apiAvailable = true;
+    state.serviceError = null;
     if (state.user.role === 'admin') {
       state.riders = snapshot.riders || [];
       state.stores = snapshot.stores || [];
@@ -471,10 +558,56 @@ function connectLiveUpdates() {
     } else {
       renderRiderOrders();
     }
+    updateConnectionStatus();
   });
   state.socket.on('connect_error', () => {
-    if (state.user) showToast('Live connection interrupted. Retrying…');
+    state.socketConnected = false;
+    state.socketError = 'Live updates are reconnecting; polling remains active.';
+    updateConnectionStatus();
   });
+}
+
+function updateConnectionStatus() {
+  const mode = state.apiAvailable === null
+    ? 'connecting'
+    : !state.apiAvailable
+      ? 'offline'
+      : state.serviceError
+        ? 'degraded'
+        : state.socketConnected
+          ? 'live'
+          : 'polling';
+  const details = {
+    connecting: ['Connecting…', 'Checking service and live updates', 'CONNECTING'],
+    live: ['Systems operational', 'Orders and riders update in real time', 'LIVE UPDATES'],
+    polling: ['Service online', state.socketError || 'Live socket unavailable; refreshing every five seconds', 'POLLING MODE'],
+    degraded: ['Service needs attention', state.serviceError, 'CHECK SERVICE'],
+    offline: ['Connection lost', 'Retrying the delivery service automatically', 'OFFLINE'],
+  }[mode];
+  const previousMode = state.connectionMode;
+  state.connectionMode = mode;
+
+  const status = document.querySelector('#system-status');
+  const description = document.querySelector('#system-description');
+  const dot = document.querySelector('#system-dot');
+  const liveBadge = document.querySelector('#live-status');
+  if (status) status.textContent = details[0];
+  if (description) description.textContent = details[1];
+  if (dot) {
+    dot.classList.toggle('offline', mode === 'offline');
+    dot.classList.toggle('degraded', mode === 'degraded');
+  }
+  if (liveBadge) {
+    liveBadge.classList.toggle('is-offline', mode === 'offline');
+    liveBadge.classList.toggle('is-degraded', mode === 'degraded');
+    liveBadge.innerHTML = `<span class="online-pulse"></span> ${details[2]}`;
+  }
+
+  if (previousMode && ['offline', 'degraded'].includes(mode) && !['offline', 'degraded'].includes(previousMode)) {
+    showToast(mode === 'offline' ? 'Connection lost. Retrying automatically.' : details[1]);
+  } else if (['offline', 'degraded'].includes(previousMode) && ['live', 'polling'].includes(mode)) {
+    showToast('Delivery service connection restored.');
+  }
 }
 
 async function openWorkspace() {
@@ -492,31 +625,73 @@ function logout(showMessage = true) {
     state.map.remove();
     state.map = null;
     state.mapMarkers = null;
+    state.storeMarkers.clear();
+    state.riderMarkers.clear();
   }
   state.token = null;
   state.user = null;
   state.orders = [];
   state.riders = [];
   state.stores = [];
+  state.dataReady = false;
+  state.apiAvailable = null;
+  state.socketConnected = false;
+  state.serviceError = null;
+  state.socketError = null;
+  state.connectionMode = null;
   localStorage.removeItem(sessionKey);
   renderLogin();
   if (showMessage) showToast('You have signed out.');
 }
 
+function renderStartupError(message) {
+  root.innerHTML = `
+    <main class="startup-error">
+      <div class="brand-mark">B</div>
+      <h1>Can’t connect right now</h1>
+      <p>${escapeHtml(message)}</p>
+      <p>Your saved session is still available. Retry when the service is back online.</p>
+      <div class="startup-actions">
+        <button type="button" class="primary-button" id="retry-connection">Retry connection</button>
+        <button type="button" class="logout" id="startup-logout">Sign in another account</button>
+      </div>
+    </main>`;
+  document.querySelector('#retry-connection').addEventListener('click', initialize);
+  document.querySelector('#startup-logout').addEventListener('click', () => logout());
+}
+
 async function initialize() {
+  let saved;
   try {
-    const saved = JSON.parse(localStorage.getItem(sessionKey) || 'null');
-    if (saved?.token && saved?.user) {
-      state.token = saved.token;
-      state.user = saved.user;
-      await api('/api/me');
-      await openWorkspace();
-      return;
-    }
+    saved = JSON.parse(localStorage.getItem(sessionKey) || 'null');
   } catch {
     localStorage.removeItem(sessionKey);
+    renderLogin('Your saved session could not be read. Please sign in again.');
+    return;
   }
-  renderLogin();
+
+  if (!saved?.token) {
+    renderLogin();
+    return;
+  }
+
+  state.token = saved.token;
+  try {
+    const session = await api('/api/me');
+    state.user = session.user;
+    localStorage.setItem(sessionKey, JSON.stringify({ token: state.token, user: state.user }));
+    await openWorkspace();
+  } catch (error) {
+    if (error.status === 401) {
+      localStorage.removeItem(sessionKey);
+      state.token = null;
+    }
+    if (state.user) {
+      renderStartupError(error.message);
+    } else {
+      renderLogin(error.message);
+    }
+  }
 }
 
 initialize();
