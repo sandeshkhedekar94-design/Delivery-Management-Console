@@ -4,9 +4,9 @@ A real-time operations dashboard for food and grocery deliveries. Admins can cre
 
 ## Demo
 
-- **Live app:** pending deployment
-- **Demo video:** pending recording (add a 3–5 minute walkthrough link here)
-- **Public GitHub repository:** [sandeshkhedekar94-design/Delivery-Management-Console](https://github.com/sandeshkhedekar94-design/Delivery-Management-Console)
+- **Live app:** (https://deliverx-api.onrender.com/)
+- **Demo video:** (https://drive.google.com/file/d/1ttOM7rwj7mtD5o8kb4ZezaiZvPVRalp4/view?usp=sharing)
+- **Public GitHub repository:** (https://github.com/sandeshkhedekar94-design/Delivery-Management-Console)
 
 ## Demo accounts
 
